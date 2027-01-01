@@ -327,6 +327,15 @@ $('myDel').onclick = () => {
   delete mine[name]; delete SONGS[MY + name]; persist(); refreshSongs();
 };
 refreshSongs();
+// 노트북 서버에만 있는 개인 곡 파일. 공개 저장소에는 없음(.gitignore) — 없으면 조용히 넘어감
+// 형식: { "곡 이름": { "bpm": 100, "notes": "도도솔솔 라라솔-" } }
+fetch('my-songs.json').then(r => r.ok ? r.json() : {}).then(file => {
+  for (const [name, { bpm = 100, notes = '' }] of Object.entries(file)) {
+    const src = fromSolfege(notes);
+    if (src) SONGS['● ' + name] = parse(src, bpm);
+  }
+  refreshSongs($('song').value);
+}).catch(() => {});
 $('song').onchange = load;
 $('mode').onchange = load;
 $('reset').onclick = load;
