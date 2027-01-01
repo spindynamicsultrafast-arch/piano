@@ -43,4 +43,5 @@ const fromSolfege = new Function(songSrc + 'return fromSolfege;')();
 assert.strictEqual(fromSolfege('도도솔솔 라라솔-'), 'C4:1 C4:1 G4:1 G4:1 A4:1 A4:1 G4:2');
 assert.strictEqual(fromSolfege("솔,/ 도'# 쉼- 미/-"), "G3:0.5 C#5:1 R:2 E4:1.5", '옥타브·반박·쉼표');
 assert.strictEqual(fromSolfege('abc 123'), '', '계이름 없으면 빈 문자열');
+assert.strictEqual(fromSolfege("솔':0.75 솔':0.25 미#:1.5"), "G5:0.75 G5:0.25 E#4:1.5", '박자 숫자 지정');
 console.log('solfege OK');

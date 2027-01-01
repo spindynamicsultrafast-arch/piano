@@ -39,7 +39,7 @@
 <canvas id="c"></canvas>
 <dialog id="dlg"><form method="dialog">
   <p><b>내 곡 추가</b> — 계이름으로 입력. 이 기기에만 저장됨.<br>
-  도레미파솔라시 · 쉼 · <code>-</code> 한 박 늘임 · <code>/</code> 반 박 · <code>'</code> 높은 옥타브 · <code>,</code> 낮은 옥타브 · <code>#</code> 반음 올림<br>
+  도레미파솔라시 · 쉼 · <code>-</code> 한 박 늘임 · <code>/</code> 반 박 · <code>'</code> 높은 옥타브 · <code>,</code> 낮은 옥타브 · <code>#</code> 반음 올림 · <code>:0.75</code> 박자 직접 지정<br>
   예: <code>도도솔솔 라라솔- 파파미미 레레도-</code></p>
   <input id="myName" placeholder="곡 이름"> <label>빠르기 <input id="myBpm" type="number" min="40" max="200" value="100"></label>
   <textarea id="myText" rows="6" placeholder="도도솔솔 라라솔-"></textarea>
@@ -119,8 +119,9 @@ const SONGS = Object.fromEntries(SONG_DATA.map(([name, bpm, s]) => [name, parse(
 // 내 곡 입력용 계이름 표기 -> 위 악보 표기. 예: "도도솔솔 라라솔-"
 //   - 한 박 늘임 · / 반으로 줄임 · ' 한 옥타브 위 · , 한 옥타브 아래 · # 반음 올림 · 쉼 = 쉼표
 const SOL = { 도: "C", 레: "D", 미: "E", 파: "F", 솔: "G", 라: "A", 시: "B" };
-const fromSolfege = text => [...text.matchAll(/([도레미파솔라시쉼])([#',]*)([-\/]*)/g)].map(([, k, mod, len]) => {
+const fromSolfege = text => [...text.matchAll(/([도레미파솔라시쉼])([#',]*)([-\/]*)(?::([\d.]+))?/g)].map(([, k, mod, len, num]) => {
   let d = 1; for (const c of len) d = c === "-" ? d + 1 : d / 2;
+  if (num > 0) d = +num;                        // 점음표·붙임줄용: 솔:0.75, 미:1.5 처럼 박자를 숫자로
   const o = 4 + mod.split("'").length - mod.split(",").length;
   return (k === "쉼" ? "R" : SOL[k] + (mod.includes("#") ? "#" : "") + o) + ":" + d;
 }).join(" ");
