@@ -29,7 +29,7 @@ const beatsOf = s => s.trim().split(/\s+/).filter(t => t !== '|').reduce((a, t) 
 const EXPECT = { '핫 크로스 번': 16, '비행기': 32, '작은 별': 48, '나비야': 64, '똑같아요': 48, '주먹 쥐고': 16,
   '자고 있니 (프레르 자크)': 32, '런던 다리': 32, '뻐꾸기': 36, '노를 저어라': 24, '열 꼬마 인디언': 32,
   '거미가 줄을 타고': 48.5, '양키 두들': 16, '생일 축하합니다': 24, '클레멘타인': 24, '오 수재너': 65, '징글벨': 64,
-  '크리스마스를 축하해요': 24, '기쁘다 구주 오셨네': 76, '고요한 밤': 72, '환희의 송가': 64 };
+  '크리스마스를 축하해요': 24, '기쁘다 구주 오셨네': 76, '고요한 밤 거룩한 밤': 72, '환희의 송가': 64 };
 const parseSong = new Function(songSrc + 'return SONGS;')();
 assert.strictEqual(SONG_DATA.length, Object.keys(EXPECT).length, '곡 수');
 for (const [name, , s] of SONG_DATA) {
