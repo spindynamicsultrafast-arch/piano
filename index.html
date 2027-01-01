@@ -12,6 +12,11 @@
   #midi{min-width:0;overflow:hidden;text-overflow:ellipsis}
   #stat{margin-left:auto;font-variant-numeric:tabular-nums}
   canvas{display:block;touch-action:none}
+  dialog{background:#1d2029;color:inherit;border:1px solid #3a3f4f;border-radius:10px;width:min(560px,90vw);white-space:normal}
+  dialog::backdrop{background:#000a}
+  dialog input,dialog textarea,dialog button{font:inherit;padding:6px 10px;background:#2a2e3a;color:inherit;border:1px solid #3a3f4f;border-radius:6px}
+  dialog textarea{display:block;width:100%;box-sizing:border-box;margin:10px 0}
+  dialog div{text-align:right} #myErr{float:left;color:#f88}
 </style>
 </head>
 <body>
@@ -25,12 +30,21 @@
   <label>속도 <input id="speed" type="range" min="0.3" max="1.5" step="0.1" value="1"></label>
   <button id="toggle">▶ 시작</button>
   <button id="reset">처음부터</button>
+  <button id="addBtn">＋ 내 곡</button>
   <button id="midiBtn">🎹 MIDI</button>
   <button id="micBtn">🎤 마이크</button>
   <span id="midi">터치 · 마이크 · MIDI · 키보드 Z열/Q열</span>
   <span id="stat"></span>
 </div>
 <canvas id="c"></canvas>
+<dialog id="dlg"><form method="dialog">
+  <p><b>내 곡 추가</b> — 계이름으로 입력. 이 기기에만 저장됨.<br>
+  도레미파솔라시 · 쉼 · <code>-</code> 한 박 늘임 · <code>/</code> 반 박 · <code>'</code> 높은 옥타브 · <code>,</code> 낮은 옥타브 · <code>#</code> 반음 올림<br>
+  예: <code>도도솔솔 라라솔- 파파미미 레레도-</code></p>
+  <input id="myName" placeholder="곡 이름"> <label>빠르기 <input id="myBpm" type="number" min="40" max="200" value="100"></label>
+  <textarea id="myText" rows="6" placeholder="도도솔솔 라라솔-"></textarea>
+  <div><span id="myErr"></span><button id="myDel">삭제</button> <button value="cancel">취소</button> <button id="mySave">저장</button></div>
+</form></dialog>
 <script>
 const $ = id => document.getElementById(id);
 const LO = 48, HI = 84, NW = 22;            // C3..C6, 흰건반 22개
@@ -44,26 +58,74 @@ const KEYMAP = {};
 [...'q2w3er5t6y7ui'].forEach((k, i) => KEYMAP[k] = 60 + i);
 const LABEL = Object.fromEntries(Object.entries(KEYMAP).map(([k, m]) => [m, k.toUpperCase()]));
 
-// 악보: "음이름[:박자]" 공백 구분, 박자 기본 1
+/*songs-start*/
 const midiOf = n => ({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 })[n[0]] + (n[1] === '#') + 12 * (+n.slice(-1) + 1);
+// 악보 표기: "음이름[:박자]" 공백 구분, 박자 기본 1. R = 쉼표, | = 마디 표시(무시)
 const parse = (s, bpm) => {
   let b = 0;
-  return s.trim().split(/\s+/).map(tok => {
-    const [n, d = 1] = tok.split(':');
-    const note = { m: midiOf(n), t: b * 60 / bpm, d: d * 60 / bpm };
+  return s.trim().split(/\s+/).flatMap(tok => {
+    if (tok === '|') return [];
+    const [n, d = 1] = tok.split(':'), t = b * 60 / bpm;
     b += +d;
-    return note;
+    return n === 'R' ? [] : [{ m: midiOf(n), t, d: d * 60 / bpm }];
   });
 };
-const odeA = 'E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 ';
-const SONGS = {
-  '환희의 송가': parse(odeA + 'E4:1.5 D4:.5 D4:2 ' + odeA + 'D4:1.5 C4:.5 C4:2 ' +
-    'D4 D4 E4 C4 D4 E4:.5 F4:.5 E4 C4 D4 E4:.5 F4:.5 E4 D4 C4 D4 G3:2 ' + odeA + 'D4:1.5 C4:.5 C4:2', 100),
-  '작은 별': parse('C4 C4 G4 G4 A4 A4 G4:2 F4 F4 E4 E4 D4 D4 C4:2 ' +
-    'G4 G4 F4 F4 E4 E4 D4:2 G4 G4 F4 F4 E4 E4 D4:2 ' +
-    'C4 C4 G4 G4 A4 A4 G4:2 F4 F4 E4 E4 D4 D4 C4:2', 100),
-};
-console.assert(Math.abs(SONGS['환희의 송가'].reduce((s, n) => s + n.d, 0) - 64 * 0.6) < 1e-6, '환희의 송가는 64박');
+const odeA = 'E4 E4 F4 G4 | G4 F4 E4 D4 | C4 C4 D4 E4 | ';
+const jingleA = 'E4 E4 E4:2 | E4 E4 E4:2 | E4 G4 C4:1.5 D4:.5 | E4:4 | F4 F4 F4:1.5 F4:.5 | F4 E4 E4 E4:.5 E4:.5 | ';
+const same = 'C4 E4 G4 | C4 E4 G4 | A4 A4 A4 | G4:3 | F4 F4 F4 | E4 E4 E4 | D4 D4 D4 | C4:3 | ';
+const tenA = 'C4 C4:.5 C4:.5 C4 C4:.5 C4:.5 | E4 G4:.5 G4:.5 E4 C4 | ';
+const susA = 'E4 G4 G4:1.5 A4:.5 | G4 E4 C4:1.5 D4:.5 | E4 E4 D4 ';
+const spiderA = 'C4 C4:.5 C4 D4:.5 | E4:1.5 E4 E4:.5 | D4 C4:.5 D4 E4:.5 | ';
+// 전부 전래곡·공유 저작물 선율. [제목, 빠르기, 악보] — 쉬운 것부터
+const SONG_DATA = [
+  ['핫 크로스 번', 90, 'E4 D4 C4:2 | E4 D4 C4:2 | C4:.5 C4:.5 C4:.5 C4:.5 D4:.5 D4:.5 D4:.5 D4:.5 | E4 D4 C4:2'],
+  ['비행기', 100, 'E4 D4 C4 D4 | E4 E4 E4:2 | D4 D4 D4:2 | E4 E4 E4:2 | E4 D4 C4 D4 | E4 E4 E4:2 | D4 D4 E4 D4 | C4:4'],
+  ['작은 별', 100, 'C4 C4 G4 G4 | A4 A4 G4:2 | F4 F4 E4 E4 | D4 D4 C4:2 | G4 G4 F4 F4 | E4 E4 D4:2 | G4 G4 F4 F4 | E4 E4 D4:2 | ' +
+    'C4 C4 G4 G4 | A4 A4 G4:2 | F4 F4 E4 E4 | D4 D4 C4:2'],
+  ['나비야', 100, 'G4 E4 E4:2 | F4 D4 D4:2 | C4 D4 E4 F4 | G4 G4 G4:2 | G4 E4 E4 E4 | F4 D4 D4:2 | C4 E4 G4 G4 | E4 E4 E4:2 | ' +
+    'D4 D4 D4 D4 | D4 E4 F4:2 | E4 E4 E4 E4 | E4 F4 G4:2 | G4 E4 E4:2 | F4 D4 D4:2 | C4 E4 G4 G4 | C4 C4 C4:2'],
+  ['똑같아요', 110, same + same],
+  ['주먹 쥐고', 90, 'E4 E4:.5 D4:.5 C4 C4 | D4 D4 F4:.5 E4:.5 D4 | G4 G4:.5 F4:.5 E4 E4 | D4:.5 C4:.5 D4:.5 E4:.5 C4:2'],
+  ['자고 있니 (프레르 자크)', 100, 'C4 D4 E4 C4 | C4 D4 E4 C4 | E4 F4 G4:2 | E4 F4 G4:2 | G4:.5 A4:.5 G4:.5 F4:.5 E4 C4 | ' +
+    'G4:.5 A4:.5 G4:.5 F4:.5 E4 C4 | C4 G3 C4:2 | C4 G3 C4:2'],
+  ['런던 다리', 100, 'G4:1.5 A4:.5 G4 F4 | E4 F4 G4:2 | D4 E4 F4:2 | E4 F4 G4:2 | G4:1.5 A4:.5 G4 F4 | E4 F4 G4:2 | D4:2 G4:2 | E4 C4:3'],
+  ['뻐꾸기', 110, 'G4 E4:2 | G4 E4:2 | D4 C4 D4 | C4:3 | D4 D4 E4 | F4:2 D4 | E4 E4 F4 | G4:2 E4 | G4 E4:2 | G4 E4:2 | F4 E4 D4 | C4:3'],
+  ['노를 저어라', 100, 'C4:1.5 C4:1.5 | C4 D4:.5 E4:1.5 | E4 D4:.5 E4 F4:.5 | G4:3 | C5:.5 C5:.5 C5:.5 G4:.5 G4:.5 G4:.5 | ' +
+    'E4:.5 E4:.5 E4:.5 C4:.5 C4:.5 C4:.5 | G4 F4:.5 E4 D4:.5 | C4:3'],
+  ['열 꼬마 인디언', 100, tenA + 'D4 D4:.5 D4:.5 D4 D4:.5 D4:.5 | B3 D4:.5 D4:.5 B3 G3 | ' + tenA + 'G4 F4:.5 F4:.5 E4 D4 | C4:2 R:2'],
+  ['거미가 줄을 타고', 100, 'G3:.5 | ' + spiderA + 'C4:1.5 R:1.5 | E4:1.5 E4 F4:.5 | G4:1.5 G4:1.5 | F4 E4:.5 F4 G4:.5 | E4:1.5 R:1.5 | ' +
+    'C4:1.5 C4 D4:.5 | E4:1.5 E4:1.5 | D4 C4:.5 D4 E4:.5 | C4:1.5 R G3:.5 | ' + spiderA + 'C4:3'],
+  ['양키 두들', 90, 'C4:.5 C4:.5 D4:.5 E4:.5 C4:.5 E4:.5 D4:.5 G3:.5 | C4:.5 C4:.5 D4:.5 E4:.5 C4 B3 | ' +
+    'C4:.5 C4:.5 D4:.5 E4:.5 F4:.5 E4:.5 D4:.5 C4:.5 | B3:.5 G3:.5 A3:.5 B3:.5 C4 C4'],
+  ['생일 축하합니다', 100, 'C4:.75 C4:.25 | D4 C4 F4 | E4:2 C4:.75 C4:.25 | D4 C4 G4 | F4:2 C4:.75 C4:.25 | C5 A4 F4 | ' +
+    'E4 D4 A#4:.75 A#4:.25 | A4 F4 G4 | F4:2'],
+  ['클레멘타인', 100, 'C4:.75 C4:.25 | C4 G3 E4:.75 E4:.25 | E4 C4 C4:.75 E4:.25 | G4 G4 F4:.75 E4:.25 | D4:2 D4:.75 E4:.25 | ' +
+    'F4 F4 E4:.75 D4:.25 | E4 C4 C4:.75 E4:.25 | D4 G3 B3:.75 D4:.25 | C4:2'],
+  ['오 수재너', 110, 'C4:.5 D4:.5 | ' + susA + 'C4 | D4:3 C4:.5 D4:.5 | ' + susA + 'D4 | C4:4 | ' +
+    'F4:2 F4:2 | A4 A4:2 A4 | G4 G4 E4 C4 | D4:3 C4:.5 D4:.5 | ' + susA + 'D4 | C4:4'],
+  ['징글벨', 120, jingleA + 'E4 D4 D4 E4 | D4:2 G4:2 | ' + jingleA + 'G4 G4 F4 D4 | C4:4'],
+  ['크리스마스를 축하해요', 110, 'G4 | C5 C5:.5 D5:.5 C5:.5 B4:.5 | A4 A4 A4 | D5 D5:.5 E5:.5 D5:.5 C5:.5 | B4 G4 G4 | ' +
+    'E5 E5:.5 F5:.5 E5:.5 D5:.5 | C5 A4 G4:.5 G4:.5 | A4 D5 B4 | C5:2'],
+  ['기쁘다 구주 오셨네', 100, 'C5:2 B4:1.5 A4:.5 | G4:3 F4 | E4:2 D4:2 | C4:3 G4 | A4:3 A4 | B4:3 B4 | C5:3 C5 | ' +
+    'C5 B4 A4 G4 | G4:1.5 F4:.5 E4 C5 | C5 B4 A4 G4 | G4:1.5 F4:.5 E4 E4 | E4 E4 E4 E4:.5 F4:.5 | G4:3 F4:.5 E4:.5 | ' +
+    'D4 D4 D4 D4:.5 E4:.5 | F4:3 E4:.5 D4:.5 | C4 C5:2 A4 | G4:1.5 F4:.5 E4 F4 | E4:2 D4:2 | C4:4'],
+  ['고요한 밤', 80, 'G4:1.5 A4:.5 G4 | E4:3 | G4:1.5 A4:.5 G4 | E4:3 | D5:2 D5 | B4:3 | C5:2 C5 | G4:3 | ' +
+    'A4:2 A4 | C5:1.5 B4:.5 A4 | G4:1.5 A4:.5 G4 | E4:3 | A4:2 A4 | C5:1.5 B4:.5 A4 | G4:1.5 A4:.5 G4 | E4:3 | ' +
+    'D5:2 D5 | F5:1.5 D5:.5 B4 | C5:3 | E5:3 | C5 G4 E4 | G4:1.5 F4:.5 D4 | C4:6'],
+  ['환희의 송가', 100, odeA + 'E4:1.5 D4:.5 D4:2 | ' + odeA + 'D4:1.5 C4:.5 C4:2 | ' +
+    'D4 D4 E4 C4 | D4 E4:.5 F4:.5 E4 C4 | D4 E4:.5 F4:.5 E4 D4 | C4 D4 G3:2 | ' + odeA + 'D4:1.5 C4:.5 C4:2'],
+];
+const SONGS = Object.fromEntries(SONG_DATA.map(([name, bpm, s]) => [name, parse(s, bpm)]));
+// 내 곡 입력용 계이름 표기 -> 위 악보 표기. 예: "도도솔솔 라라솔-"
+//   - 한 박 늘임 · / 반으로 줄임 · ' 한 옥타브 위 · , 한 옥타브 아래 · # 반음 올림 · 쉼 = 쉼표
+const SOL = { 도: "C", 레: "D", 미: "E", 파: "F", 솔: "G", 라: "A", 시: "B" };
+const fromSolfege = text => [...text.matchAll(/([도레미파솔라시쉼])([#',]*)([-\/]*)/g)].map(([, k, mod, len]) => {
+  let d = 1; for (const c of len) d = c === "-" ? d + 1 : d / 2;
+  const o = 4 + mod.split("'").length - mod.split(",").length;
+  return (k === "쉼" ? "R" : SOL[k] + (mod.includes("#") ? "#" : "") + o) + ":" + d;
+}).join(" ");
+/*songs-end*/
+console.assert(fromSolfege("도도솔솔 라라솔-") === "C4:1 C4:1 G4:1 G4:1 A4:1 A4:1 G4:2", "계이름 변환");
 
 // 소리
 let ac; const voices = {};
@@ -150,7 +212,7 @@ function release(m) { held.delete(m); off(m); }
 
 // 입력: 키보드, 포인터, MIDI
 addEventListener('keydown', e => {
-  if (e.repeat || e.target.tagName === 'SELECT') return;
+  if (e.repeat || /SELECT|INPUT|TEXTAREA/.test(e.target.tagName)) return;
   if (e.code === 'Space') { e.preventDefault(); $('toggle').click(); return; }
   const m = KEYMAP[e.key.toLowerCase()]; if (m) press(m);
 });
@@ -237,7 +299,34 @@ function frame(ts) {
   requestAnimationFrame(frame);
 }
 
-for (const name in SONGS) $('song').add(new Option(name));
+// 내 곡: 이 기기 브라우저에만 저장됨 (서버로 안 나감)
+let mine = {};
+try { mine = JSON.parse(localStorage.getItem('mySongs') || '{}'); } catch {}
+const MY = '★ ';
+for (const [name, { bpm, text }] of Object.entries(mine)) SONGS[MY + name] = parse(fromSolfege(text), bpm);
+function refreshSongs(sel) {
+  $('song').length = 0;
+  for (const name in SONGS) $('song').add(new Option(name));
+  if (sel) $('song').value = sel;
+  load();
+}
+const persist = () => { try { localStorage.setItem('mySongs', JSON.stringify(mine)); } catch {} };
+$('addBtn').onclick = () => {
+  const cur = $('song').value.replace(MY, ''), m = mine[cur];
+  $('myName').value = m ? cur : ''; $('myText').value = m ? m.text : ''; $('myBpm').value = m ? m.bpm : 100;
+  $('myErr').textContent = ''; $('dlg').showModal();
+};
+$('mySave').onclick = e => {
+  const name = $('myName').value.trim(), text = $('myText').value, bpm = +$('myBpm').value || 100, src = fromSolfege(text);
+  if (!name || !src) { e.preventDefault(); $('myErr').textContent = '곡 이름과 계이름을 넣어야 함'; return; }
+  mine[name] = { bpm, text }; persist();
+  SONGS[MY + name] = parse(src, bpm); refreshSongs(MY + name);
+};
+$('myDel').onclick = () => {
+  const name = $('myName').value.trim();
+  delete mine[name]; delete SONGS[MY + name]; persist(); refreshSongs();
+};
+refreshSongs();
 $('song').onchange = load;
 $('mode').onchange = load;
 $('reset').onclick = load;
