@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Piano</title>
+<style>
+  html,body{margin:0;height:100%;background:#14161c;color:#dde;font:14px system-ui,sans-serif;overflow:hidden}
+  #bar{height:44px;display:flex;gap:10px;align-items:center;padding:0 12px;background:#1d2029}
+  #bar select,#bar button{font:inherit;padding:5px 10px;background:#2a2e3a;color:inherit;border:1px solid #3a3f4f;border-radius:6px}
+  #bar{white-space:nowrap}
+  #midi{min-width:0;overflow:hidden;text-overflow:ellipsis}
+  #stat{margin-left:auto;font-variant-numeric:tabular-nums}
+  canvas{display:block;touch-action:none}
+</style>
+</head>
+<body>
+<div id="bar">
+  <select id="song"></select>
+  <select id="mode">
+    <option value="wait">연습 (누를 때까지 대기)</option>
+    <option value="play">연주 (박자대로 진행)</option>
+    <option value="listen">듣기 (자동 연주)</option>
+  </select>
+  <label>속도 <input id="speed" type="range" min="0.3" max="1.5" step="0.1" value="1"></label>
+  <button id="toggle">▶ 시작</button>
+  <button id="reset">처음부터</button>
+  <button id="midiBtn">🎹 MIDI</button>
+  <button id="micBtn">🎤 마이크</button>
+  <span id="midi">터치 · 마이크 · MIDI · 키보드 Z열/Q열</span>
+  <span id="stat"></span>
+</div>
+<canvas id="c"></canvas>
+<script>
+const $ = id => document.getElementById(id);
+const LO = 48, HI = 84, NW = 22;            // C3..C6, 흰건반 22개
+const WIN = 0.25, PPS = 200, LEAD = 2;      // 판정 창(초), 낙하 속도(px/초), 시작 전 여유(초)
+const isB = m => [1, 3, 6, 8, 10].includes(m % 12);
+const wIdx = m => { let c = 0; for (let i = LO; i < m; i++) if (!isB(i)) c++; return c; };
+
+// 트래커식 배열: Z열 = C3~B3, Q열 = C4~C5
+const KEYMAP = {};
+[...'zsxdcvgbhnjm'].forEach((k, i) => KEYMAP[k] = 48 + i);
+[...'q2w3er5t6y7ui'].forEach((k, i) => KEYMAP[k] = 60 + i);
+const LABEL = Object.fromEntries(Object.entries(KEYMAP).map(([k, m]) => [m, k.toUpperCase()]));
+
+// 악보: "음이름[:박자]" 공백 구분, 박자 기본 1
+const midiOf = n => ({ C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 })[n[0]] + (n[1] === '#') + 12 * (+n.slice(-1) + 1);
+const parse = (s, bpm) => {
+  let b = 0;
+  return s.trim().split(/\s+/).map(tok => {
+    const [n, d = 1] = tok.split(':');
+    const note = { m: midiOf(n), t: b * 60 / bpm, d: d * 60 / bpm };
+    b += +d;
+    return note;
+  });
+};
+const odeA = 'E4 E4 F4 G4 G4 F4 E4 D4 C4 C4 D4 E4 ';
+const SONGS = {
+  '환희의 송가': parse(odeA + 'E4:1.5 D4:.5 D4:2 ' + odeA + 'D4:1.5 C4:.5 C4:2 ' +
+    'D4 D4 E4 C4 D4 E4:.5 F4:.5 E4 C4 D4 E4:.5 F4:.5 E4 D4 C4 D4 G3:2 ' + odeA + 'D4:1.5 C4:.5 C4:2', 100),
+  '작은 별': parse('C4 C4 G4 G4 A4 A4 G4:2 F4 F4 E4 E4 D4 D4 C4:2 ' +
+    'G4 G4 F4 F4 E4 E4 D4:2 G4 G4 F4 F4 E4 E4 D4:2 ' +
+    'C4 C4 G4 G4 A4 A4 G4:2 F4 F4 E4 E4 D4 D4 C4:2', 100),
+};
+console.assert(Math.abs(SONGS['환희의 송가'].reduce((s, n) => s + n.d, 0) - 64 * 0.6) < 1e-6, '환희의 송가는 64박');
+
+// 소리
+let ac; const voices = {};
+function on(m) {
+  ac ??= new AudioContext();
+  if (voices[m]) off(m);
+  const o = ac.createOscillator(), g = ac.createGain(), t = ac.currentTime;
+  o.type = 'triangle'; o.frequency.value = 440 * 2 ** ((m - 69) / 12);
+  g.gain.setValueAtTime(0.0001, t);
+  g.gain.exponentialRampToValueAtTime(0.3, t + 0.01);
+  g.gain.exponentialRampToValueAtTime(0.05, t + 1.5);
+  o.connect(g).connect(ac.destination); o.start();
+  voices[m] = { o, g };
+}
+function off(m) {
+  const v = voices[m]; if (!v) return;
+  const t = ac.currentTime;
+  v.g.gain.cancelScheduledValues(t); v.g.gain.setTargetAtTime(0, t, 0.05); v.o.stop(t + 0.4);
+  delete voices[m];
+}
+
+// 상태
+let notes = [], time = -LEAD, playing = false, last = 0;
+const held = new Set();
+const mode = () => $('mode').value;
+function load() {
+  notes = SONGS[$('song').value].map(n => ({ ...n, hit: false, miss: false }));
+  time = -LEAD; setPlaying(false);
+}
+function setPlaying(p) { playing = p; $('toggle').textContent = p ? '⏸ 일시정지' : '▶ 시작'; }
+
+function press(m, mic) {
+  if (held.has(m)) return;
+  held.add(m); if (!mic) on(m);                // 마이크 입력엔 신스 소리 안 냄 (되먹임 방지)
+  if (!playing || mode() === 'listen') return;
+  // ponytail: 마이크는 배음 때문에 옥타브를 틀리기 쉬워 음이름만 비교. 옥타브까지 보려면 검출기 교체
+  const same = n => mic ? n.m % 12 === m % 12 : n.m === m;
+  const n = notes.find(n => !n.hit && !n.miss && same(n) && Math.abs(n.t - time) <= WIN);
+  if (n) n.hit = true;
+}
+
+// 마이크 단음 인식 (정규화 자기상관). 실기 튜닝용 손잡이 2개:
+const MIC_RMS = 0.01;    // 이보다 작은 소리는 무시. 잡음이 잡히면 올리고, 여린 음을 놓치면 내림
+const MIC_ONSET = 1.4;   // 같은 음 재타건 판정: 음량이 평균의 이 배수로 뛰면 새로 친 것
+/*detect-start*/
+function detect(buf, sr) {
+  const N = buf.length, lo = Math.floor(sr / 1100), hi = Math.ceil(sr / 120), n = N - hi - 1;
+  const r = new Float32Array(hi + 2);
+  let a = 0, max = 0;
+  for (let i = 0; i < n; i++) a += buf[i] * buf[i];
+  for (let t = lo - 1; t <= hi + 1; t++) {
+    let s = 0, b = 0;
+    for (let i = 0; i < n; i++) { s += buf[i] * buf[i + t]; b += buf[i + t] * buf[i + t]; }
+    r[t] = s / Math.sqrt(a * b || 1);
+    if (t >= lo && t <= hi && r[t] > max) max = r[t];
+  }
+  if (max < 0.8) return null;                  // 주기성 약함 = 잡음/화음
+  for (let t = lo; t <= hi; t++)               // 0.9·max 넘는 첫 봉우리 = 기본음 (옥타브 아래 오검출 방지)
+    if (r[t] >= 0.9 * max && r[t] >= r[t - 1] && r[t] >= r[t + 1]) {
+      const d = (r[t - 1] - r[t + 1]) / (2 * (r[t - 1] - 2 * r[t] + r[t + 1]) || 1);
+      return sr / (t + d);
+    }
+  return null;
+}
+/*detect-end*/
+const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+let mic, micBuf, micNote = null, cand = null, avgRms = 0, lastTrig = 0;
+function micTick(ts) {
+  if (!mic) return;
+  mic.getFloatTimeDomainData(micBuf);
+  let e = 0; for (const x of micBuf) e += x * x;
+  const rms = Math.sqrt(e / micBuf.length);
+  const f = rms >= MIC_RMS && mode() !== 'listen' ? detect(micBuf, ac.sampleRate) : null;
+  const m = f ? Math.round(69 + 12 * Math.log2(f / 440)) : null;
+  if (m === null) { if (micNote !== null) { held.delete(micNote); micNote = null; } }
+  else if (m === cand && ts - lastTrig > 100 && (m !== micNote || rms > avgRms * MIC_ONSET)) {
+    if (micNote !== null) held.delete(micNote);       // 두 프레임 연속 같은 음일 때만 인정
+    micNote = m; lastTrig = ts; press(m, true);
+  }
+  cand = m; avgRms = avgRms * 0.8 + rms * 0.2;
+  $('midi').textContent = '🎤 ' + (m === null ? '—' : NAMES[m % 12] + (Math.floor(m / 12) - 1));
+}
+function release(m) { held.delete(m); off(m); }
+
+// 입력: 키보드, 포인터, MIDI
+addEventListener('keydown', e => {
+  if (e.repeat || e.target.tagName === 'SELECT') return;
+  if (e.code === 'Space') { e.preventDefault(); $('toggle').click(); return; }
+  const m = KEYMAP[e.key.toLowerCase()]; if (m) press(m);
+});
+addEventListener('keyup', e => { const m = KEYMAP[e.key.toLowerCase()]; if (m) release(m); });
+
+const cv = $('c'), g = cv.getContext('2d');
+let W, H, KH;
+function keyRect(m) {
+  const ww = W / NW;
+  return isB(m) ? { x: wIdx(m) * ww - ww * 0.3, w: ww * 0.6, h: KH * 0.62 } : { x: wIdx(m) * ww, w: ww, h: KH };
+}
+function keyAt(x, y) {
+  if (y < H - KH) return null;
+  const inside = m => { const r = keyRect(m); return x >= r.x && x < r.x + r.w && y < H - KH + r.h; };
+  for (let m = LO; m <= HI; m++) if (isB(m) && inside(m)) return m;
+  for (let m = LO; m <= HI; m++) if (!isB(m) && inside(m)) return m;
+  return null;
+}
+const ptrs = new Map();                        // pointerId -> 건반 (멀티터치 화음)
+cv.addEventListener('pointerdown', e => { const m = keyAt(e.offsetX, e.offsetY); if (m) { ptrs.set(e.pointerId, m); press(m); } });
+const up = e => { const m = ptrs.get(e.pointerId); if (m) release(m); ptrs.delete(e.pointerId); };
+addEventListener('pointerup', up); addEventListener('pointercancel', up);
+
+let midiAcc;
+async function connectMidi() {
+  const say = t => $('midi').textContent = t;
+  if (!navigator.requestMIDIAccess) return say('MIDI 불가 — Chrome + HTTPS(또는 localhost) 주소 필요');
+  try { midiAcc ??= await navigator.requestMIDIAccess(); }
+  catch { return say('MIDI 권한 거부됨 — 주소창 왼쪽 사이트 설정에서 허용'); }
+  const hook = () => {                           // 케이블을 나중에 꽂아도 자동으로 다시 붙음
+    const ins = [...midiAcc.inputs.values()];
+    ins.forEach(i => i.onmidimessage = ({ data: [s, m, v] }) => {
+      const c = s & 0xf0;
+      if (c === 0x90 && v > 0) press(m); else if (c === 0x80 || c === 0x90) release(m);
+    });
+    say(ins.length ? 'MIDI: ' + ins.map(i => i.name).join(', ') : 'MIDI 기기 없음 — 케이블 꽂으면 자동 연결');
+  };
+  hook(); midiAcc.onstatechange = hook;
+}
+$('midiBtn').onclick = connectMidi;
+navigator.permissions?.query({ name: 'midi' }).then(p => p.state === 'granted' && connectMidi()).catch(() => {});
+
+// 진행 + 그리기
+function resize() { W = cv.width = innerWidth; H = cv.height = innerHeight - 44; KH = Math.min(160, H * 0.28); }
+addEventListener('resize', resize); resize();
+
+function frame(ts) {
+  const dt = Math.min(0.1, (ts - last) / 1000); last = ts;
+  micTick(ts);
+  if (playing) {
+    let nt = time + dt * $('speed').value;
+    const md = mode();
+    if (md === 'wait') { const due = notes.find(n => !n.hit); if (due) nt = Math.min(nt, due.t); }
+    time = nt;
+    for (const n of notes) {
+      if (md === 'listen' && !n.hit && n.t <= time) {
+        n.hit = true; held.add(n.m); on(n.m);
+        setTimeout(() => release(n.m), n.d / $('speed').value * 900);
+      }
+      if (md === 'play' && !n.hit && !n.miss && n.t < time - WIN) n.miss = true;
+    }
+    const end = notes.at(-1);
+    if (time > end.t + end.d + 1) setPlaying(false);
+  }
+  const hits = notes.filter(n => n.hit).length;
+  $('stat').textContent = `${hits} / ${notes.length}`;
+
+  g.fillStyle = '#14161c'; g.fillRect(0, 0, W, H);
+  const top = H - KH;
+  for (const n of notes) {                       // 떨어지는 막대
+    const r = keyRect(n.m), y = top - (n.t - time) * PPS, h = Math.max(6, n.d * PPS - 3);
+    if (y < 0 || y - h > top) continue;
+    g.fillStyle = n.hit ? '#4cc38a' : n.miss ? '#555a66' : isB(n.m) ? '#e0883a' : '#4a9eff';
+    g.beginPath(); g.roundRect(r.x + 2, y - h, r.w - 4, h, 5); g.fill();
+  }
+  g.font = '11px system-ui'; g.textAlign = 'center';
+  for (const black of [false, true]) for (let m = LO; m <= HI; m++) {   // 건반
+    if (isB(m) !== black) continue;
+    const r = keyRect(m);
+    g.fillStyle = held.has(m) ? '#4cc38a' : black ? '#111' : '#f4f4f0';
+    g.fillRect(r.x + 1, top, r.w - 2, r.h);
+    if (LABEL[m]) { g.fillStyle = black ? '#999' : '#777'; g.fillText(LABEL[m], r.x + r.w / 2, top + r.h - 8); }
+  }
+  requestAnimationFrame(frame);
+}
+
+for (const name in SONGS) $('song').add(new Option(name));
+$('song').onchange = load;
+$('mode').onchange = load;
+$('reset').onclick = load;
+$('micBtn').onclick = async () => {
+  try {
+    ac ??= new AudioContext(); await ac.resume();
+    const s = await navigator.mediaDevices.getUserMedia(
+      { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    mic = ac.createAnalyser(); mic.fftSize = 2048; micBuf = new Float32Array(2048);
+    ac.createMediaStreamSource(s).connect(mic);
+    $('micBtn').disabled = true;
+  } catch { $('midi').textContent = '마이크 불가 — HTTPS(또는 localhost) 주소와 권한 허용 필요'; }
+};
+$('toggle').onclick = () => {
+  ac ??= new AudioContext();
+  navigator.wakeLock?.request('screen').catch(() => {});   // 태블릿 화면 꺼짐 방지
+  if (!playing && time > notes.at(-1).t + notes.at(-1).d) load();
+  setPlaying(!playing);
+};
+load(); requestAnimationFrame(frame);
+</script>
+</body>
+</html>
