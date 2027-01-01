@@ -490,14 +490,21 @@ $('again').onclick = () => { load(); setPlaying(true); };
 $('doneClose').onclick = load;
 $('reset').onclick = load;
 $('micBtn').onclick = async () => {
+  const say = t => $('midi').textContent = t;
+  if (!isSecureContext || !navigator.mediaDevices)           // 주소 문제: http://192.168... 나 파일 직접 열기
+    return say('마이크 불가 — 이 주소는 보안 주소가 아니에요 (' + location.origin + ')');
   try {
     ac ??= new AudioContext(); await ac.resume();
     const s = await navigator.mediaDevices.getUserMedia(
       { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     mic = ac.createAnalyser(); mic.fftSize = 2048; micBuf = new Float32Array(2048);
     ac.createMediaStreamSource(s).connect(mic);
-    $('micBtn').disabled = true;
-  } catch { $('midi').textContent = '마이크 불가 — HTTPS(또는 localhost) 주소와 권한 허용 필요'; }
+    $('micBtn').disabled = true; say('🎤 듣는 중');
+  } catch (e) {
+    say(e.name === 'NotAllowedError' ? '마이크 권한이 꺼져 있어요 — 주소창 왼쪽 사이트 설정에서 허용'
+      : e.name === 'NotFoundError' ? '마이크를 찾을 수 없어요'
+      : '마이크 오류: ' + e.name);
+  }
 };
 $('toggle').onclick = () => {
   ac ??= new AudioContext();
